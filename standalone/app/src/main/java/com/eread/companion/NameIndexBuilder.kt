@@ -3,7 +3,10 @@ package com.eread.companion
 /** 从已有人名种子出发，在本书正文里发现完整写法（含世次、· 结构）并计数。 */
 object NameIndexBuilder {
 
-    private val cache = HashMap<String, NameIndex>()
+    /** 按查询种子缓存的索引；限制容量，避免悬浮窗长时间运行时无限增长。 */
+    private val cache = object : LinkedHashMap<String, NameIndex>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NameIndex>?): Boolean = size > 16
+    }
 
     fun get(
         local: LocalBook,

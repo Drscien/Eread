@@ -5,8 +5,10 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -22,8 +24,7 @@ object BookExporter {
         val results = ArrayList<String>()
         states.forEach { st ->
             val fileName = safe(st.bookName) + "-" + stamp() + ".zip"
-            val bytes = buildZip(st, format)
-            val path = save(context, fileName, bytes)
+            val path = save(context, fileName) { out -> writeZip(out, st, format) }
             if (path != null) results.add(path)
         }
         return results
@@ -35,14 +36,14 @@ object BookExporter {
         dir.listFiles()?.forEach { it.delete() }
         return states.map { st ->
             val f = File(dir, safe(st.bookName) + "-" + stamp() + ".zip")
-            f.writeBytes(buildZip(st, format))
+            f.outputStream().use { out -> writeZip(out, st, format) }
             f
         }
     }
 
-    private fun buildZip(st: BookState, format: Format): ByteArray {
-        val bos = ByteArrayOutputStream()
-        ZipOutputStream(bos).use { zip ->
+    /** 直接写 zip 流，避免把整本书的档案先拼成一个大 ByteArray。 */
+    private fun writeZip(out: OutputStream, st: BookState, format: Format) {
+        ZipOutputStream(BufferedOutputStream(out)).use { zip ->
             fun put(name: String, bytes: ByteArray) {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(bytes)
@@ -63,7 +64,6 @@ object BookExporter {
                 put("回读缓存.txt", sb.toString().toByteArray())
             }
         }
-        return bos.toByteArray()
     }
 
     private fun meta(st: BookState): String {
@@ -152,7 +152,7 @@ object BookExporter {
         return bos.toByteArray()
     }
 
-    private fun save(context: Context, fileName: String, bytes: ByteArray): String? {
+    private fun save(context: Context, fileName: String, write: (OutputStream) -> Unit): String? {
         return try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
@@ -163,7 +163,7 @@ object BookExporter {
                 }
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-                resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                resolver.openOutputStream(uri)?.use { out -> write(out) }
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
@@ -172,7 +172,7 @@ object BookExporter {
                 val dir = File(context.getExternalFilesDir(null), "Eread")
                 dir.mkdirs()
                 val f = File(dir, fileName)
-                f.outputStream().use { it.write(bytes) }
+                f.outputStream().use { out -> write(out) }
                 f.absolutePath
             }
         } catch (e: Exception) {

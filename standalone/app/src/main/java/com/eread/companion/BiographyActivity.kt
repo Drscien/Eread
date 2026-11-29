@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class BiographyActivity : Activity() {
     private val d get() = resources.displayMetrics.density
@@ -113,7 +114,7 @@ class BiographyActivity : Activity() {
                 setOnClickListener {
                     val c = state.cards[character] ?: return@setOnClickListener
                     state.cards[character] = c.copy(importance = lv)
-                    state.save(this@BiographyActivity)
+                    state.saveAsync(this@BiographyActivity)
                     paint()
                 }
             }
@@ -224,7 +225,7 @@ class BiographyActivity : Activity() {
                     bioPos = state.latestPos,
                     bioAt = System.currentTimeMillis(),
                 )
-                state.save(this@BiographyActivity)
+                withContext(Dispatchers.IO) { state.save(this@BiographyActivity) }
                 bodyText.text = text.replace("**", "")
                 status.text = "已生成 · " + text.length + " 字"
                 progress.visibility = TextView.GONE
@@ -243,7 +244,7 @@ class BiographyActivity : Activity() {
         val card = state.cards[character] ?: return
         if (card.bioPrev.isBlank()) return
         state.cards[character] = card.copy(biography = card.bioPrev, bioPrev = "")
-        state.save(this)
+        state.saveAsync(this)
         bodyText.text = card.bioPrev
         restore.visibility = TextView.GONE
         Toast.makeText(this, "已恢复上一版", Toast.LENGTH_SHORT).show()

@@ -50,33 +50,6 @@ class LegadoApi(private val port: Int) {
         return (data as? String)?.takeIf { it.isNotBlank() }
     }
 
-    fun saveProgress(book: BookInfo, chapterIndex: Int, pos: Int, title: String) {
-        val body = JSONObject()
-            .put("name", book.name)
-            .put("author", book.author)
-            .put("durChapterIndex", chapterIndex)
-            .put("durChapterPos", pos)
-            .put("durChapterTitle", title)
-            .put("durChapterTime", System.currentTimeMillis())
-        post("/saveBookProgress", body.toString())
-    }
-
-    private fun post(path: String, json: String) {
-        val url = URL("http://127.0.0.1:" + port + path)
-        val conn = url.openConnection() as HttpURLConnection
-        conn.connectTimeout = 1500
-        conn.readTimeout = 4000
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        try {
-            conn.outputStream.use { it.write(json.toByteArray()) }
-            conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
     private fun request(path: String): Any? {
         val url = URL("http://127.0.0.1:" + port + path)
         val conn = url.openConnection() as HttpURLConnection

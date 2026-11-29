@@ -3,6 +3,8 @@ package com.eread.companion
 import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -30,6 +32,10 @@ class SettingsPageView(
     private val perPage = EditText(activity)
     private var refreshWindow: (() -> Unit)? = null
 
+    // 输入时防抖保存：避免每敲一个字符就重新加密/写入一次 API Key
+    private val saveHandler = Handler(Looper.getMainLooper())
+    private val saveRunnable = Runnable { save() }
+
     init {
         isFillViewport = true
         addView(build())
@@ -38,6 +44,12 @@ class SettingsPageView(
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (hasWindowFocus) refreshWindow?.invoke()
+    }
+
+    override fun onDetachedFromWindow() {
+        saveHandler.removeCallbacks(saveRunnable)
+        save()
+        super.onDetachedFromWindow()
     }
 
     private fun rounded(color: Int, radius: Int): android.graphics.drawable.GradientDrawable =
@@ -229,7 +241,7 @@ class SettingsPageView(
         page.addView(aboutCard)
 
         page.addView(TextView(activity).apply {
-            text = "Eread 1.0.0 · 不修改 legado，通过其 Web 服务或本地文件取书"
+            text = "Eread 1.0.1 · 不修改 legado，通过其 Web 服务或本地文件取书"
             textSize = 10.5f
             setTextColor(Theme.faint)
             setPadding(dp(2), dp(18), 0, 0)
@@ -246,10 +258,15 @@ class SettingsPageView(
         edit.setPadding(0, dp(4), 0, dp(4))
         edit.isSingleLine = true
         edit.addTextChangedListener(object : android.text.TextWatcher {
-            override fun afterTextChanged(s: android.text.Editable?) = save()
+            override fun afterTextChanged(s: android.text.Editable?) = scheduleSave()
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
         })
+    }
+
+    private fun scheduleSave() {
+        saveHandler.removeCallbacks(saveRunnable)
+        saveHandler.postDelayed(saveRunnable, 450)
     }
 
     private fun save() {

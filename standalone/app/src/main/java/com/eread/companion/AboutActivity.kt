@@ -52,7 +52,7 @@ class AboutActivity : Activity() {
 
         val version = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: "1.0.0"
+        }.getOrNull() ?: "1.0.1"
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -158,7 +158,13 @@ class AboutActivity : Activity() {
 
     private fun showChangelog() = dialog(
         "更新日志",
-        "1.0.0\n" +
+        "1.0.1\n" +
+            "· OCR 原文纠正：部分字体下「鲍德温」不再识别成「鮑傅溫」\n" +
+            "· 悬浮窗前台服务与常驻通知，后台更稳定；长按菜单期间禁止拖动\n" +
+            "· 数据页 / 书目列表视图回收，档案加载与保存移出主线程，翻档案更流畅\n" +
+            "· 本地检索共用文件句柄；导出流式写 zip；设置页输入防抖\n" +
+            "· 修复 Android 11+ 点击片段跳转 legado\n\n" +
+            "1.0.0\n" +
             "· 双读取模式：Legado 接口与 Readest 本地书，位置与面板按来源分化\n" +
             "· 双截屏方式：无障碍 OCR 识别与 MediaProjection 录屏识别，各自独立 AI 辅助\n" +
             "· 人名实体：保留「·」结构与「三世/四世」，短名歧义每次询问，不自动绑定\n" +

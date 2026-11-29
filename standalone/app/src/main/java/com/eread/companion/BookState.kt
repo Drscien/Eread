@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 data class Card(
     val name: String,
@@ -84,8 +85,29 @@ class BookState private constructor(
     }
 
     fun save(context: Context) {
+        val raw = toJson()
         context.getSharedPreferences("book_state", Context.MODE_PRIVATE)
-            .edit().putString(nameKey(bookName), toJson()).apply()
+            .edit().putString(nameKey(bookName), raw).apply()
+        synchronized(parseCache) {
+            parseCache[nameKey(bookName)] = CachedState(raw, copyState())
+        }
+    }
+
+    /** UI 线程调用：先复制当前状态，再交给单线程后台写入，避免大 JSON 序列化卡主线程。 */
+    fun saveAsync(context: Context) {
+        val snapshot = copyState()
+        val app = context.applicationContext
+        writer.execute { runCatching { snapshot.save(app) } }
+    }
+
+    /** 轻量副本：只复制容器，不重新解析 JSON；Card/RereadEntry 本身不可变。 */
+    fun copyState(): BookState {
+        val copy = BookState(bookUrl, bookName)
+        copy.latestPos = latestPos
+        copy.currentPos = currentPos
+        copy.cards.putAll(cards)
+        copy.rereads.addAll(rereads)
+        return copy
     }
 
     /** 合并同一本书在另一个来源下的档案。 */
@@ -126,10 +148,31 @@ class BookState private constructor(
     }
 
     companion object {
+        private class CachedState(val raw: String, val state: BookState)
+
+        /** 解析缓存：同一份 JSON 只解析一次，反复打开档案页不再重复付出解析成本。 */
+        private val parseCache = object : LinkedHashMap<String, CachedState>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedState>?): Boolean = size > 8
+        }
+
+        /** 单线程顺序写入，保证同一本书的多次 saveAsync 不会乱序。 */
+        private val writer = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "eread-book-state-writer").apply { isDaemon = true }
+        }
+
         fun load(context: Context, bookUrl: String, bookName: String): BookState {
             val sp = context.getSharedPreferences("book_state", Context.MODE_PRIVATE)
-            sp.getString(nameKey(bookName), null)?.let { raw ->
-                parse(raw, bookUrl, bookName)?.let { return it }
+            val key = nameKey(bookName)
+            sp.getString(key, null)?.let { raw ->
+                synchronized(parseCache) {
+                    parseCache[key]?.let { cached ->
+                        if (cached.raw == raw) return cached.state.copyState()
+                    }
+                }
+                parse(raw, bookUrl, bookName)?.let { parsed ->
+                    synchronized(parseCache) { parseCache[key] = CachedState(raw, parsed.copyState()) }
+                    return parsed
+                }
             }
             // 首次迁移：把同名（不同来源）的旧记录合并到书名键
             val merged = BookState(bookUrl, bookName)
@@ -216,6 +259,7 @@ class BookState private constructor(
             removeKeys.forEach { editor.remove(it) }
             editor.putBoolean("migrated_v1", true)
             editor.apply()
+            synchronized(parseCache) { parseCache.clear() }
         }
 
         fun removeByName(context: Context, bookName: String) {
@@ -230,6 +274,7 @@ class BookState private constructor(
             keys.forEach { editor.remove(it) }
             editor.remove(nameKey(bookName))
             editor.apply()
+            synchronized(parseCache) { parseCache.clear() }
         }
 
         fun key(bookUrl: String): String {

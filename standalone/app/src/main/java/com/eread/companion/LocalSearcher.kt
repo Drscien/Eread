@@ -9,10 +9,10 @@ class LocalSearcher(private val store: LocalStore) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 128
     }
 
-    private fun chapterText(book: LocalBook, index: Int): String? {
+    private fun chapterText(book: LocalBook, index: Int, reader: LocalStore.ChapterReader?): String? {
         val key = book.fileName + "#" + index
         synchronized(chapterCache) { chapterCache[key]?.let { return it } }
-        val text = store.chapterText(book, index) ?: return null
+        val text = reader?.chapterText(book, index) ?: store.chapterText(book, index) ?: return null
         synchronized(chapterCache) { chapterCache[key] = text }
         return text
     }
@@ -35,6 +35,8 @@ class LocalSearcher(private val store: LocalStore) {
         aliasThreshold: Int = 4,
     ): ScanResult {
         val started = System.currentTimeMillis()
+        val reader = store.openReader(book)
+        try {
         val hits = ArrayList<TraceHit>()
         var scanned = 0
         var fetched = 0
@@ -52,7 +54,7 @@ class LocalSearcher(private val store: LocalStore) {
             cursor--
 
             if (frontMatter.matches(chapter.title.trim())) continue
-            val text = chapterText(book, index) ?: continue
+            val text = chapterText(book, index, reader) ?: continue
             fetched++
             val content = if (index == fromIndex && upToPos > 0) text.take(upToPos.coerceAtMost(text.length)) else text
 
@@ -71,7 +73,7 @@ class LocalSearcher(private val store: LocalStore) {
 
         if (hits.isEmpty()) {
             val suggestion = if (query.length >= 3) {
-                fuzzySuggestion(book, fromIndex, query, started + 4000)
+                fuzzySuggestion(book, fromIndex, query, started + 4000, reader)
             } else null
             return ScanResult(query, -1, "", 0, emptyList(), scanned, fetched, truncated, suggestion, anchorChapter = fromIndex)
         }
@@ -90,15 +92,24 @@ class LocalSearcher(private val store: LocalStore) {
             aliasLong = longName,
             aliasExcluded = excluded,
         )
+        } finally {
+            reader?.close()
+        }
     }
 
     /** 错字/多字兜底：找与查询仅差一个字的窗口，取出现次数最多的作为候选 */
-    private fun fuzzySuggestion(book: LocalBook, fromIndex: Int, query: String, deadline: Long): String? {
+    private fun fuzzySuggestion(
+        book: LocalBook,
+        fromIndex: Int,
+        query: String,
+        deadline: Long,
+        reader: LocalStore.ChapterReader?,
+    ): String? {
         val counts = HashMap<String, Int>()
         var cursor = fromIndex.coerceAtMost(book.chapters.lastIndex)
         var scanned = 0
         while (cursor >= 0 && scanned < 300 && System.currentTimeMillis() < deadline) {
-            val text = store.chapterText(book, cursor)
+            val text = chapterText(book, cursor, reader)
             cursor--
             scanned++
             if (text.isNullOrEmpty()) continue

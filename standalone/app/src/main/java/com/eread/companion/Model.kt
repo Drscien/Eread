@@ -44,7 +44,6 @@ sealed interface UiState {
         val note: String? = null,
         val mode: String = "最新",
         val canRegenerate: Boolean = false,
-        val canSetLatest: Boolean = true,
     ) : UiState
     data class Error(val message: String, val suggestion: String? = null) : UiState
     data class Info(val message: String) : UiState

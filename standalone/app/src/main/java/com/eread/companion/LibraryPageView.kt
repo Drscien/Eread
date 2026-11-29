@@ -1,5 +1,6 @@
 package com.eread.companion
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -8,14 +9,14 @@ import android.net.Uri
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
-import android.app.AlertDialog
 
 /** 数据页：书目列表、多选、导出/分享/删除。 */
 class LibraryPageView(
@@ -28,13 +29,18 @@ class LibraryPageView(
     private val d = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
 
-    private val list = LinearLayout(activity)
     private val help = TextView(activity)
     private val close = TextView(activity)
     private val deleteBar = LinearLayout(activity)
 
+    private lateinit var listView: ListView
+    private lateinit var emptyHint: TextView
+    private val adapter = RowAdapter()
+
     private var selecting = false
     private val selected = HashSet<String>()
+    private var items: List<Row> = emptyList()
+    private var gen = 0
 
     data class Row(
         val key: String,
@@ -65,7 +71,7 @@ class LibraryPageView(
     private fun buildPage(): View {
         val page = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(16))
+            setPadding(dp(20), dp(24), dp(20), 0)
         }
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -104,23 +110,32 @@ class LibraryPageView(
             setTextColor(Theme.sub)
             setPadding(0, dp(6), 0, dp(12))
         })
-        list.orientation = LinearLayout.VERTICAL
-        page.addView(list)
-        page.addView(TextView(activity).apply {
+
+        listView = ListView(activity).apply {
+            divider = null
+            dividerHeight = 0
+            isVerticalScrollBarEnabled = false
+            setPadding(0, 0, 0, dp(16))
+        }
+        emptyHint = TextView(activity).apply {
+            text = "还没有记录。导入本地文件，或在阅读时查一次人物。"
+            textSize = 13f
+            setTextColor(Theme.faint)
+            setPadding(0, dp(20), 0, dp(20))
+            visibility = View.GONE
+        }
+        listView.addFooterView(emptyHint, null, false)
+        listView.addFooterView(TextView(activity).apply {
             text = "在「运行」页导入新文件"
             textSize = 12f
             setTextColor(Theme.faint)
             setPadding(0, dp(16), 0, 0)
-        })
-        page.isClickable = true
-        page.setOnClickListener { if (selecting) exitSelection() }
-        val scroll = ScrollView(activity).apply {
-            isFillViewport = true
-            addView(page)
-            isClickable = true
-            setOnClickListener { if (selecting) exitSelection() }
-        }
-        return scroll
+        }, null, false)
+        listView.adapter = adapter
+        page.addView(listView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        return page
     }
 
     private fun baseName(raw: String): String =
@@ -160,91 +175,123 @@ class LibraryPageView(
         return out
     }
 
-    private var gen = 0
-
     fun refresh() {
         val current = ++gen
         Thread {
-            val rows = runCatching { rows() }.getOrDefault(emptyList())
-            activity.runOnUiThread { if (current == gen) render(rows) }
+            val loaded = runCatching { rows() }.getOrDefault(emptyList())
+            activity.runOnUiThread { if (current == gen) render(loaded) }
         }.start()
     }
 
-    private fun render(rows: List<Row>) {
-        list.removeAllViews()
-        if (rows.isEmpty()) {
-            list.addView(TextView(activity).apply {
-                text = "还没有记录。导入本地文件，或在阅读时查一次人物。"
-                textSize = 13f
-                setTextColor(Theme.faint)
-                setPadding(0, dp(20), 0, dp(20))
-            })
-            return
-        }
-        rows.forEach { rowData ->
-            val isSel = selected.contains(rowData.key)
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-                background = rounded(if (isSel) Theme.cardSel else Theme.card, dp(10))
-                isClickable = true
-                setOnClickListener {
-                    if (selecting) setSelected(rowData.key, !selected.contains(rowData.key))
-                    else openBook(rowData)
-                }
-                setOnLongClickListener {
-                    if (!selecting) enterSelection(rowData.key)
-                    true
-                }
-            }
-            val info = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-            info.addView(TextView(activity).apply {
-                text = rowData.name
-                textSize = 14f
-                setTextColor(Theme.text)
-            })
-            info.addView(TextView(activity).apply {
-                text = rowData.subtitle
-                textSize = 11f
-                setTextColor(Theme.sub)
-                setPadding(0, dp(3), 0, 0)
-            })
-            row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (selecting) {
-                val cb = CheckBox(activity).apply {
-                    isChecked = isSel
-                    buttonTintList = ColorStateList.valueOf(Theme.accent)
-                    setOnCheckedChangeListener { _, checked -> setSelected(rowData.key, checked) }
-                }
-                row.addView(cb, LinearLayout.LayoutParams(dp(40), dp(40)))
-            } else {
-                row.addView(TextView(activity).apply {
-                    text = "档案"
-                    textSize = 12f
-                    setTextColor(Theme.accent)
-                    setPadding(dp(10), dp(6), dp(10), dp(6))
-                    setOnClickListener { openBook(rowData) }
-                })
-            }
-            list.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(8) })
+    private fun render(list: List<Row>) {
+        items = list
+        adapter.notifyDataSetChanged()
+        if (::emptyHint.isInitialized) {
+            emptyHint.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         }
     }
 
-    private fun openBook(row: Row) {
-        activity.startActivity(
-            Intent(activity, DataActivity::class.java)
-                .putExtra("bookUrl", row.bookUrl)
-                .putExtra("bookName", row.name)
-        )
+    // ---------------- 列表 ----------------
+
+    private class Holder(
+        val root: LinearLayout,
+        val card: LinearLayout,
+        val name: TextView,
+        val subtitle: TextView,
+        val action: TextView,
+        val check: CheckBox,
+    )
+
+    private inner class RowAdapter : BaseAdapter() {
+        override fun getCount(): Int = items.size
+        override fun getItem(position: Int): Any = items[position]
+        override fun getItemId(position: Int): Long = items[position].key.hashCode().toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val holder: Holder
+            val view: View
+            if (convertView == null) {
+                holder = createHolder()
+                view = holder.root
+                view.tag = holder
+            } else {
+                view = convertView
+                holder = view.tag as Holder
+            }
+            bind(holder, items[position])
+            return view
+        }
+    }
+
+    private fun createHolder(): Holder {
+        val outer = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(8))
+            isClickable = true
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val info = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val name = TextView(activity).apply {
+            textSize = 14f
+            setTextColor(Theme.text)
+        }
+        val subtitle = TextView(activity).apply {
+            textSize = 11f
+            setTextColor(Theme.sub)
+            setPadding(0, dp(3), 0, 0)
+        }
+        info.addView(name)
+        info.addView(subtitle)
+        card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val action = TextView(activity).apply {
+            text = "档案"
+            textSize = 12f
+            setTextColor(Theme.accent)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        card.addView(action)
+        val check = CheckBox(activity).apply {
+            buttonTintList = ColorStateList.valueOf(Theme.accent)
+            visibility = View.GONE
+        }
+        card.addView(check, LinearLayout.LayoutParams(dp(40), dp(40)))
+        outer.addView(card, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        return Holder(outer, card, name, subtitle, action, check)
+    }
+
+    private fun bind(h: Holder, row: Row) {
+        h.name.text = row.name
+        h.subtitle.text = row.subtitle
+        val isSelected = selected.contains(row.key)
+        h.card.background = rounded(if (isSelected) Theme.cardSel else Theme.card, dp(10))
+        h.action.visibility = if (selecting) View.GONE else View.VISIBLE
+        h.check.visibility = if (selecting) View.VISIBLE else View.GONE
+        h.check.setOnCheckedChangeListener(null)
+        h.check.isChecked = isSelected
+        h.check.setOnCheckedChangeListener { _, checked -> setSelected(row.key, checked) }
+
+        h.root.setOnClickListener {
+            if (selecting) setSelected(row.key, !selected.contains(row.key))
+            else openBook(row)
+        }
+        h.root.setOnLongClickListener {
+            if (!selecting) enterSelection(row.key)
+            true
+        }
+        h.action.setOnClickListener { openBook(row) }
     }
 
     private fun setSelected(key: String, on: Boolean) {
         if (on) selected.add(key) else selected.remove(key)
-        refresh()
+        // 只刷新列表，不再重新读盘
+        adapter.notifyDataSetChanged()
     }
 
     private fun enterSelection(key: String) {
@@ -255,7 +302,7 @@ class LibraryPageView(
         selected.add(key)
         onSelectionMode(true)
         showDeleteBar()
-        refresh()
+        adapter.notifyDataSetChanged()
     }
 
     fun exitSelection() {
@@ -266,10 +313,18 @@ class LibraryPageView(
         selected.clear()
         onSelectionMode(false)
         hideDeleteBar()
-        refresh()
+        adapter.notifyDataSetChanged()
     }
 
     fun isSelecting(): Boolean = selecting
+
+    private fun openBook(row: Row) {
+        activity.startActivity(
+            Intent(activity, DataActivity::class.java)
+                .putExtra("bookUrl", row.bookUrl)
+                .putExtra("bookName", row.name)
+        )
+    }
 
     private fun buildDeleteBar() {
         deleteBar.orientation = LinearLayout.HORIZONTAL
@@ -304,36 +359,38 @@ class LibraryPageView(
         deleteBar.translationY = dp(90).toFloat()
         deleteBar.alpha = 0f
         deleteBar.animate().translationY(0f).alpha(1f).setDuration(220).start()
+        if (::listView.isInitialized) listView.setPadding(0, 0, 0, dp(90))
     }
 
     private fun hideDeleteBar() {
         deleteBar.animate().translationY(dp(90).toFloat()).alpha(0f).setDuration(180)
             .withEndAction { deleteBar.visibility = View.GONE }
             .start()
+        if (::listView.isInitialized) listView.setPadding(0, 0, 0, dp(16))
     }
 
-    private fun targets(): List<Row> = rows().filter { selected.contains(it.key) }
+    private fun targets(): List<Row> = items.filter { selected.contains(it.key) }
 
     private fun exportSelected() {
-        val rows = targets()
-        if (rows.isEmpty()) {
+        val targets = targets()
+        if (targets.isEmpty()) {
             Toast.makeText(activity, "先勾选要导出的条目", Toast.LENGTH_SHORT).show()
             return
         }
         AlertDialog.Builder(activity)
-            .setTitle("导出 " + rows.size + " 本书的档案")
+            .setTitle("导出 " + targets.size + " 本书的档案")
             .setItems(arrayOf("TXT 文本", "Word 文档（.docx）")) { _, which ->
                 val format = if (which == 0) BookExporter.Format.TXT else BookExporter.Format.DOCX
-                doExport(rows, format)
+                doExport(targets, format)
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    private fun doExport(rows: List<Row>, format: BookExporter.Format) {
+    private fun doExport(targets: List<Row>, format: BookExporter.Format) {
         Toast.makeText(activity, "正在导出…", Toast.LENGTH_SHORT).show()
         Thread {
-            val states = BookState.all(activity).filter { st -> rows.any { it.name == st.bookName } }
+            val states = BookState.all(activity).filter { st -> targets.any { it.name == st.bookName } }
             val paths = runCatching { BookExporter.export(activity, states, format) }.getOrDefault(emptyList())
             activity.runOnUiThread {
                 Toast.makeText(
@@ -347,25 +404,25 @@ class LibraryPageView(
     }
 
     private fun shareSelected() {
-        val rows = targets()
-        if (rows.isEmpty()) {
+        val targets = targets()
+        if (targets.isEmpty()) {
             Toast.makeText(activity, "先勾选要分享的条目", Toast.LENGTH_SHORT).show()
             return
         }
         AlertDialog.Builder(activity)
-            .setTitle("分享 " + rows.size + " 本书的档案")
+            .setTitle("分享 " + targets.size + " 本书的档案")
             .setItems(arrayOf("TXT 文本", "Word 文档（.docx）")) { _, which ->
                 val format = if (which == 0) BookExporter.Format.TXT else BookExporter.Format.DOCX
-                doShare(rows, format)
+                doShare(targets, format)
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    private fun doShare(rows: List<Row>, format: BookExporter.Format) {
+    private fun doShare(targets: List<Row>, format: BookExporter.Format) {
         Toast.makeText(activity, "正在打包…", Toast.LENGTH_SHORT).show()
         Thread {
-            val states = BookState.all(activity).filter { st -> rows.any { it.name == st.bookName } }
+            val states = BookState.all(activity).filter { st -> targets.any { it.name == st.bookName } }
             val files = runCatching { BookExporter.exportToCache(activity, states, format) }.getOrDefault(emptyList())
             activity.runOnUiThread {
                 if (files.isEmpty()) {
@@ -395,21 +452,22 @@ class LibraryPageView(
             Toast.makeText(activity, "先勾选要删除的条目", Toast.LENGTH_SHORT).show()
             return
         }
-        val rows = targets()
-        if (rows.isEmpty()) return
-        val hasLocal = rows.any { it.isLocal }
+        val targets = targets()
+        if (targets.isEmpty()) return
+        val hasLocal = targets.any { it.isLocal }
         AlertDialog.Builder(activity)
-            .setTitle("删除 " + rows.size + " 本书的数据？")
+            .setTitle("删除 " + targets.size + " 本书的数据？")
             .setMessage(if (hasLocal) "会删除本地副本与该书的人物档案；原始文件不受影响。" else "会删除这本书的人物档案与阅读位置。")
             .setPositiveButton("删除") { _, _ ->
                 val books = localStore.books()
-                rows.forEach { t ->
+                targets.forEach { t ->
                     if (t.isLocal) {
                         books.firstOrNull { it.fileName == t.fileName }?.let { localStore.remove(it) }
                     }
                     BookState.removeByName(activity, t.name)
                 }
                 exitSelection()
+                refresh()
             }
             .setNegativeButton("取消", null)
             .show()

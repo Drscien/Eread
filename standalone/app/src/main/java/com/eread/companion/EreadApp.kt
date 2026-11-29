@@ -1,6 +1,7 @@
 package com.eread.companion
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
 import android.util.Log
 import java.io.File
 import java.text.SimpleDateFormat
@@ -11,6 +12,10 @@ class EreadApp : Application() {
     override fun onCreate() {
         super.onCreate()
         runCatching { File(filesDir, "capture_last.png").delete() }
+        // 正式包不保留调试用的 OCR 文本
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+            runCatching { File(filesDir, "last_ocr.txt").delete() }
+        }
         runCatching { BookState.migrate(this) }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->

@@ -3,6 +3,7 @@ package com.eread.companion
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import org.json.JSONObject
@@ -82,18 +83,40 @@ class OverlayService : Service() {
         .take(10)
 
     /** 用已建人名索引反向匹配本页文字，保证常见人物一定出现。 */
-    private fun knownNames(local: LocalBook, text: String): List<String> {
-        val index = runCatching { NameIndex(NameIndexStore.load(this, local)) }.getOrDefault(NameIndex(emptyList()))
-        return index.entities
-            .filter { e ->
-                text.contains(e.full) ||
-                    (e.base.length >= 3 && text.contains(e.base)) ||
-                    (e.latin.length >= 4 && text.contains(e.latin))
-            }
+    private fun knownNames(index: NameIndex, local: LocalBook, text: String): List<String> {
+        // 用户手动确认过的完整人名优先级最高：AI 抽不到时也要在本页出现
+        val confirmed = store.confirmedNames(local.name).filter { it.isNotBlank() && text.contains(it) }
+        val simplified = OcrText.simplify(text)
+        val indexed = index.entities
             .sortedByDescending { it.count }
-            .map { it.full }
-            .distinct()
-            .take(8)
+            .mapNotNull { e ->
+                val full = OcrText.simplify(e.full)
+                when {
+                    // 完整写法命中（繁简归一 + 允许一个形近字误差，世次必须一致）
+                    NameMatcher.textContains(simplified, full, store.nameCloseDistance) -> e.full
+                    // OCR 只给出基名（如「鲍傅温」）时，映射到书里的规范基名
+                    e.base.length >= 3 &&
+                        NameMatcher.textContains(simplified, OcrText.simplify(e.base), store.nameCloseDistance) -> e.base
+                    e.latin.length >= 4 && text.contains(e.latin) -> e.full
+                    else -> null
+                }
+            }
+        return (confirmed + indexed).distinct().take(8)
+    }
+
+    /** 定位成功后，从本地书原文截取本页附近片段，替代带错字的 OCR 文本用于抽名。 */
+    private fun sourcePageText(local: LocalBook, hit: Locator.Hit, ocr: String): String? {
+        val text = localStore.chapterText(local, hit.chapter) ?: return null
+        val normalizedLen = Locator.normalize(ocr).length
+        if (normalizedLen < 40) return null
+        val start = hit.pos.coerceIn(0, text.length)
+        // 原文里的标点、换行会让长度略大于归一化长度，留出余量
+        val rough = (normalizedLen * 1.2f).toInt() + 80
+        var end = (start + rough).coerceAtMost(text.length)
+        val nl = text.indexOf('\n', end)
+        if (nl in end until end + 200) end = nl
+        if (end - start < 40) return null
+        return text.substring(start, end)
     }
 
     /** 模型不可用时的兜底：只收 ·结构、世次和多词拉丁名。 */
@@ -122,6 +145,8 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // 用前台服务承载悬浮窗，避免应用退到后台后服务被系统回收
+        startAsForeground()
         Theme.apply(this)
         store = Store(this)
         localStore = LocalStore(this)
@@ -161,10 +186,26 @@ class OverlayService : Service() {
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(NotificationChannel(channel, "悬浮窗", NotificationManager.IMPORTANCE_LOW))
         }
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, OverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
         val n: Notification = Notification.Builder(this, channel)
             .setContentTitle("Eread")
             .setContentText("人物速查悬浮窗运行中")
             .setSmallIcon(android.R.drawable.ic_menu_search)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "停止", stop).build())
             .build()
         sendBroadcast(Intent(ACTION_STATE).setPackage(packageName))
         if (Build.VERSION.SDK_INT >= 34) {
@@ -181,6 +222,7 @@ class OverlayService : Service() {
         val p = PanelView(
             this,
             onSubmit = { name -> onSubmit(name, false) },
+            onLiteralSearch = { name -> confirmLiteralName(name) },
             onClose = { collapse() },
             onJump = { hit -> onJump(hit) },
             pageOfHit = { chapter, pos -> PageEstimator.estimate(store, session.currentBookKey(), session.sourceKey(), chapter, pos) },
@@ -266,8 +308,9 @@ class OverlayService : Service() {
                     val dy = e.rawY - downY
                     if (!dragging && (abs(dx) > dp(4) || abs(dy) > dp(4))) dragging = true
                     if (dragging) {
-                        lp.x = startX + dx.toInt()
-                        lp.y = startY + dy.toInt()
+                        val m = resources.displayMetrics
+                        lp.x = (startX + dx.toInt()).coerceIn(0, (m.widthPixels - p.width).coerceAtLeast(0))
+                        lp.y = (startY + dy.toInt()).coerceIn(0, (m.heightPixels - p.height).coerceAtLeast(0))
                         runCatching { wm.updateViewLayout(p, lp) }
                     }
                     true
@@ -304,44 +347,22 @@ class OverlayService : Service() {
         }
     }
 
-    private suspend fun aiMatchChapter(
-        local: LocalBook,
-        ocr: String,
-        ranked: List<Locator.Hit>,
-    ): Locator.Hit? {
-        if (ranked.isEmpty()) return null
-        return runCatching {
-            val sb = StringBuilder()
-            sb.append("下面是 OCR 识别出的一页小说正文，可能有个别错字：\n")
-            sb.append(ocr.take(900)).append("\n\n")
-            sb.append("下面是本地书中若干候选章节的片段，编号从 0 开始：\n")
-            ranked.forEachIndexed { i, h ->
-                val text = localStore.chapterText(local, h.chapter).orEmpty()
-                val start = (h.pos - 200).coerceAtLeast(0)
-                val end = (start + 1600).coerceAtMost(text.length)
-                sb.append("[").append(i).append("] ")
-                sb.append(local.chapters[h.chapter].title).append("\n")
-                sb.append(text.substring(start, end)).append("\n\n")
+    /** 用户点「都不是，按字面搜索」后，确认这是完整人名，再按字面强检索并记住。 */
+    private fun confirmLiteralName(name: String) {
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("确认人名")
+            .setMessage("AI 可能无法摘取一些名字，请您再次确认「" + name + "」是否确实是一个人的完整名字。")
+            .setPositiveButton("是") { _, _ ->
+                val book = session.currentBookKey().ifBlank { store.lastBook }
+                if (book.isNotBlank()) store.addConfirmedName(book, name)
+                job?.cancel()
+                job = scope.launch { queryController.run(name, force = false, literal = true) }
             }
-            sb.append("请判断 OCR 正文对应哪个候选章节；若都不匹配，index 返回 -1。\n")
-            sb.append("若匹配，从该候选片段中逐字抄出与 OCR 正文开头对应的 20–30 个字作为 quote，必须与片段原文完全一致。\n")
-            sb.append("只输出 JSON：{\"index\":0,\"quote\":\"...\"}")
-            val out = Llm(store, UsageStore(this)).complete(sb.toString(), "AI定位", 500)
-            val startJson = out.indexOf('{')
-            val endJson = out.lastIndexOf('}')
-            if (startJson < 0 || endJson <= startJson) return null
-            val obj = JSONObject(out.substring(startJson, endJson + 1))
-            val idx = obj.optInt("index", -1)
-            if (idx < 0 || idx >= ranked.size) return null
-            val quote = Locator.normalize(obj.optString("quote"))
-            if (quote.length < 8) return null
-            val ch = ranked[idx].chapter
-            val text = Locator.normalize(localStore.chapterText(local, ch).orEmpty())
-            var at = text.indexOf(quote)
-            if (at < 0) at = text.indexOf(quote.take(12))
-            if (at < 0) return null
-            Locator.Hit(ch, at.coerceAtLeast(0), 0.9)
-        }.getOrNull()
+            .setNegativeButton("否", null)
+            .create().apply {
+                window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                show()
+            }
     }
 
     private suspend fun captureScreenText(): String {
@@ -435,26 +456,46 @@ class OverlayService : Service() {
                 posNote = "未定位到章节 · 本屏约 " + chars + " 字"
             }
             val fixedText = located.text.ifBlank { text }
-            val namesSource = if (fixedText.length > 1200) {
-                fixedText.take(1200) + "\n" + fixedText.takeLast(400)
-            } else fixedText
+            // 定位成功时优先用本地书原文抽名：OCR 的字形错误不会进入人名列表
+            val locatedHit = hit
+            val sourceText = if (locatedHit != null && locatedHit.score >= 0.5) {
+                withContext(Dispatchers.IO) { sourcePageText(local, locatedHit, fixedText) }
+            } else null
+            val namesSource = sourceText ?: fixedText
+            val promptText = if (namesSource.length > 1200) {
+                namesSource.take(1200) + "\n" + namesSource.takeLast(400)
+            } else namesSource
             val prompt = "下面是小说的当前页正文。只提取这一页里出现的人物称呼，每行一个，最多 10 个。" +
                 "不要解释、不要编号、不要标点，不要输出不是人名的词。" +
-                "外国人名中的「·」和末尾的「三世/四世」必须保留，不要拆分或删除。\n\n" + namesSource.take(1200)
+                "外国人名中的「·」和末尾的「三世/四世」必须保留，不要拆分或删除。\n\n" + promptText
             val out = runCatching {
                 Llm(store, UsageStore(this@OverlayService)).complete(prompt, "快速识别", 300, applyStyle = false)
             }.getOrElse {
                 panel?.setSearchStatus("OCR 完成，但模型调用失败：" + (it.message ?: "未知"))
                 return
             }
-            val known = withContext(Dispatchers.IO) { knownNames(local, namesSource) }
-            val names = (parseOcrNames(out) + localNames(namesSource) + known).distinct().take(10)
-            runCatching {
-                java.io.File(filesDir, "last_ocr.txt").writeText(
-                    "chapter=" + (hit?.chapter ?: -1) + " pos=" + (hit?.pos ?: -1) +
-                        " score=" + (hit?.score ?: 0.0) + " manualPos=" + store.manualPos +
-                        " chars=" + chars + "\nnames=" + names.joinToString("、") + "\n\n" + text
-                )
+            val (known, index) = withContext(Dispatchers.IO) {
+                val idx = runCatching { NameIndex(NameIndexStore.load(this@OverlayService, local)) }
+                    .getOrDefault(NameIndex(emptyList()))
+                knownNames(idx, local, namesSource) to idx
+            }
+            // 模型输出的人名也做一次归一化映射，避免「鮑傅溫」和「鲍德温」同时出现
+            val canonical = (parseOcrNames(out) + localNames(namesSource)).map { n ->
+                NameMatcher.canonicalName(n, index.entities, store.nameCloseDistance) ?: n
+            }
+            val names = (canonical + known).distinct().take(10)
+            // 仅调试构建保留 OCR 文本日志，正式包不落盘；写入放到 IO 线程
+            if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        java.io.File(filesDir, "last_ocr.txt").writeText(
+                            "chapter=" + (hit?.chapter ?: -1) + " pos=" + (hit?.pos ?: -1) +
+                                " score=" + (hit?.score ?: 0.0) + " manualPos=" + store.manualPos +
+                                " chars=" + chars + " source=" + (if (sourceText != null) "book" else "ocr") +
+                                "\nnames=" + names.joinToString("、") + "\n\n" + text
+                        )
+                    }
+                }
             }
             lastOcrNames = names
             store.setOcrNames(local.name, names)
@@ -467,8 +508,10 @@ class OverlayService : Service() {
         }
     }
 
-    private fun updateReadestPosition(local: LocalBook, hit: Locator.Hit) {
-        val state = BookState.load(this, "local://" + local.fileName, local.name)
+    private suspend fun updateReadestPosition(local: LocalBook, hit: Locator.Hit) {
+        val state = withContext(Dispatchers.IO) {
+            BookState.load(this@OverlayService, "local://" + local.fileName, local.name)
+        }
         val global = hit.chapter * 100000 + hit.pos
         if (global < state.latestPos - 300) {
             state.currentPos = global
@@ -477,7 +520,7 @@ class OverlayService : Service() {
             state.currentPos = global
             if (global > state.latestPos) state.latestPos = global
         }
-        state.save(this)
+        withContext(Dispatchers.IO) { state.save(this@OverlayService) }
     }
 
     private fun relationCandidates(): List<Triple<String, String, String>> =
@@ -610,7 +653,7 @@ class OverlayService : Service() {
                 relations = mergeRelations(card.relations, text, seconds),
                 relationsAt = System.currentTimeMillis(),
             )
-            state.save(this@OverlayService)
+            withContext(Dispatchers.IO) { state.save(this@OverlayService) }
             syncReverseRelations(local, main, seconds, text)
             android.widget.Toast.makeText(this@OverlayService, "关系列表已存入「" + main + "」", android.widget.Toast.LENGTH_SHORT).show()
             } finally {
@@ -666,7 +709,7 @@ class OverlayService : Service() {
                 )
                 changed = true
             }
-            if (changed) state.save(this@OverlayService)
+            if (changed) withContext(Dispatchers.IO) { state.save(this@OverlayService) }
         }
     }
 
@@ -807,37 +850,6 @@ class OverlayService : Service() {
         dialog.show()
     }
 
-    private fun askChapter(book: LocalBook) {
-        val input = android.widget.EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            hint = "1 – " + book.chapters.size
-            setText((store.manualChapter + 1).toString())
-        }
-        val dialog = android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle(book.name)
-            .setMessage("填入你当前在读的章节序号（1 起）")
-            .setView(input)
-            .setPositiveButton("确定") { _, _ ->
-                val n = input.text.toString().trim().toIntOrNull()
-                if (n == null || n < 1 || n > book.chapters.size) {
-                    render(UiState.Error("章节序号应在 1 – " + book.chapters.size + " 之间"))
-                    return@setPositiveButton
-                }
-                store.manualBook = book.name
-                store.manualChapter = n - 1
-                store.manualPos = 0
-                store.lastBook = book.name
-                store.lastChapter = n - 1
-                val title = session.chapterTitleOf(book, n - 1)
-                panel?.setBookLabel("《" + book.name + "》 " + title + " · 手动位置")
-                render(UiState.Info("已设为：" + title + "（第 " + n + " 项），接着查人名即可"))
-            }
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-        dialog.show()
-    }
-
     private fun identifyPage() {
         job?.cancel()
         job = scope.launch {
@@ -930,11 +942,16 @@ class OverlayService : Service() {
 
     private fun setLatest() {
         val book = lastBook ?: return
-        val state = BookState.load(this, book.bookUrl, book.name)
-        val pos = Position.global(book.durChapterIndex, book.durChapterPos)
-        state.resetAt(pos)
-        state.save(this)
-        render(UiState.Info("已把当前页设为最新，档案与回读缓存已清空"))
+        job?.cancel()
+        job = scope.launch {
+            val state = withContext(Dispatchers.IO) {
+                BookState.load(this@OverlayService, book.bookUrl, book.name)
+            }
+            val pos = Position.global(book.durChapterIndex, book.durChapterPos)
+            state.resetAt(pos)
+            withContext(Dispatchers.IO) { state.save(this@OverlayService) }
+            render(UiState.Info("已把当前页设为最新，档案与回读缓存已清空"))
+        }
     }
 
     private fun onJump(hit: TraceHit) {
@@ -968,18 +985,20 @@ class OverlayService : Service() {
         }
     }
 
-    private fun norm(s: String): String =
-        s.replace(Regex("[\\s\\p{Punct}·：:（）()《》\\[\\]]"), "").lowercase()
-
     private fun legadoPackage(): String? = CANDIDATES.firstOrNull {
         runCatching { packageManager.getPackageInfo(it, 0) }.isSuccess
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        runCatching { stopForeground(Service.STOP_FOREGROUND_REMOVE) }
         sendBroadcast(Intent(ACTION_STATE).setPackage(packageName))
         job?.cancel()
         panel?.let { runCatching { wm.removeView(it) } }
@@ -994,6 +1013,7 @@ class OverlayService : Service() {
 
     companion object {
         const val ACTION_STATE = "com.eread.companion.OVERLAY_STATE"
+        private const val ACTION_STOP = "com.eread.companion.OVERLAY_STOP"
 
         private val CANDIDATES = listOf(
             "com.legado.app.release",

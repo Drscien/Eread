@@ -1,6 +1,7 @@
 package com.eread.companion
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 
 class Store(context: Context) {
@@ -108,6 +109,34 @@ class Store(context: Context) {
         names.forEach { arr.put(it) }
         root.put(book, arr)
         ocrNamesJson = root.toString()
+    }
+
+    /** 用户手动确认过的完整人名，按书保存；截屏抽名与检索时作为强提示。 */
+    var confirmedNamesJson: String
+        get() = cfg.getString("confirmed_names", "{}") ?: "{}"
+        set(value) = cfg.edit().putString("confirmed_names", value).apply()
+
+    fun confirmedNames(book: String): List<String> {
+        val arr = runCatching { org.json.JSONObject(confirmedNamesJson).optJSONArray(book) }.getOrNull() ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optString(it, "").takeIf { s -> s.isNotBlank() } }
+    }
+
+    fun addConfirmedName(book: String, name: String) {
+        if (book.isBlank() || name.isBlank()) return
+        val list = confirmedNames(book).filter { it != name }.toMutableList()
+        list.add(0, name)
+        val arr = org.json.JSONArray()
+        list.take(50).forEach { arr.put(it) }
+        val root = runCatching { org.json.JSONObject(confirmedNamesJson) }.getOrDefault(org.json.JSONObject())
+        root.put(book, arr)
+        confirmedNamesJson = root.toString()
+    }
+
+    /** 档案清理标记：书与索引未变化时跳过重复清理。 */
+    fun cleanupSignature(book: String): String? = cfg.getString("cleanup_" + book, null)
+
+    fun setCleanupSignature(book: String, signature: String) {
+        cfg.edit().putString("cleanup_" + book, signature).apply()
     }
 
     var cppReadest: Int

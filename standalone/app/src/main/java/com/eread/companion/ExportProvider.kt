@@ -18,7 +18,9 @@ class ExportProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val name = uri.lastPathSegment ?: error("bad uri")
-        val file = File(File(context!!.cacheDir, "exports"), name)
+        val base = File(context!!.cacheDir, "exports").canonicalFile
+        val file = File(base, name).canonicalFile
+        if (file.parentFile != base) error("bad uri")
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 

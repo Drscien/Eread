@@ -98,13 +98,16 @@ class BallWindow(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX
                     val dy = e.rawY - downY
-                    if (!dragging && (abs(dx) > slop || abs(dy) > slop)) {
+                    // 长按菜单已经弹出（或本次手势已触发长按）时，不再移动悬浮球，
+                    // 否则同一根手指继续滑动会把球拖走，而径向菜单留在原处。
+                    if (!dragging && !longFired && !radialOpen && (abs(dx) > slop || abs(dy) > slop)) {
                         dragging = true
                         main.removeCallbacks(longPress)
                     }
                     if (dragging) {
-                        lp.x = startX + dx.toInt()
-                        lp.y = startY + dy.toInt()
+                        val m = service.resources.displayMetrics
+                        lp.x = (startX + dx.toInt()).coerceIn(0, (m.widthPixels - lp.width).coerceAtLeast(0))
+                        lp.y = (startY + dy.toInt()).coerceIn(0, (m.heightPixels - lp.height).coerceAtLeast(0))
                         runCatching { wm.updateViewLayout(v, lp) }
                     }
                     true

@@ -8,6 +8,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Android 11+ 包可见性：用于探测已安装的 legado 并跳转回阅读页 -->
+    <queries>
+        <package android:name="com.legado.app.release" />
+        <package android:name="com.legado.app" />
+        <package android:name="com.legado.app.debug" />
+        <package android:name="io.legado.app" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config"
@@ -88,7 +96,12 @@
 
         <service
             android:name=".OverlayService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating reading assistant overlay" />
+        </service>
         <activity
             android:name=".PromptActivity"
             android:exported="false" />

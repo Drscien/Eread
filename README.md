@@ -1,7 +1,7 @@
 # Eread 人物速查
 
 > 面向长篇小说阅读的人物检索、概述与关系梳理工具
-> 版本 1.0.0 · Android 8.0+
+> 版本 1.0.1 · Android 8.0+
 
 Eread 不修改 legado 与 Readest，通过 legado 的本地 Web 服务、本地导入的 TXT/EPUB，或屏幕识别来获取阅读位置，在阅读过程中完成人物回溯、摘要生成与关系整理。
 
@@ -71,7 +71,7 @@ Eread 不修改 legado 与 Readest，通过 legado 的本地 Web 服务、本地
 
 ## 版本
 
-当前版本：1.0.0
+当前版本：1.0.1
 
 更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 

@@ -19,7 +19,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -227,7 +226,7 @@ class MainActivity : Activity() {
             select(2)
             return
         }
-        startService(Intent(this, OverlayService::class.java))
+        startForegroundService(Intent(this, OverlayService::class.java))
         runPage.refreshLater(500)
     }
 
@@ -275,19 +274,6 @@ class MainActivity : Activity() {
         if (::libraryPage.isInitialized && libraryPage.isSelecting()) exitSelection() else super.onBackPressed()
     }
 
-    private fun showLibraryHelp() {
-        AlertDialog.Builder(this)
-            .setTitle("数据能做什么")
-            .setMessage(
-                "这里记录两类书：导入过 TXT / EPUB 的本地书，和只用接口查过人物的书。\n\n" +
-                "本地书标「已导入」，查询时会优先用整本全文；接口书只有已缓存章节。\n\n" +
-                "长按任一条目进入多选，可批量删除 Eread 里的数据；原始文件不受影响。\n\n" +
-                "点条目或「档案」可以看这本书的人物档案、阅读位置与页码估算。"
-            )
-            .setPositiveButton("知道了", null)
-            .show()
-    }
-
     private fun pickFile() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -330,17 +316,6 @@ class MainActivity : Activity() {
     // ---------------- settings page ----------------
 
     private fun buildSettingsPage(): View = SettingsPageView(this, store)
-
-    private fun wrap(page: LinearLayout): View = ScrollView(this).apply {
-        isFillViewport = true
-        addView(page)
-    }
-
-    private fun page(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(20), dp(24), dp(20), dp(16))
-        layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-    }
 
     private fun rounded(color: Int, radius: Int): GradientDrawable = GradientDrawable().apply {
         cornerRadius = radius.toFloat()

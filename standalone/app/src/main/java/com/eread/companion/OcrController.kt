@@ -170,6 +170,14 @@ class OcrController(
 
     suspend fun locate(local: LocalBook, text: String, hint: Int, allowAi: Boolean): Located {
         var hit = withContext(Dispatchers.IO) { Locator.locate(local, text, hint, localStore, candidateRange = store.candidateChapters) }
+        // 某些字体下 OCR 会输出繁体/异体字形，用归一化文本再定位一次，取分数更高的结果
+        val simplified = OcrText.simplify(text)
+        if (simplified != text) {
+            val alt = withContext(Dispatchers.IO) {
+                Locator.locate(local, simplified, hint, localStore, candidateRange = store.candidateChapters)
+            }
+            if (alt != null && (hit == null || alt.score > hit.score)) hit = alt
+        }
         var fixedByAi = false
         var finalText = text
         if ((hit == null || hit.score < 0.5) && allowAi && store.aiFixEnabled() && store.apiKey.isNotBlank()) {

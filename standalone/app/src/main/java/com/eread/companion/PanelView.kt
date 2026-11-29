@@ -27,6 +27,7 @@ import android.widget.TextView
 class PanelView(
     context: Context,
     private val onSubmit: (String) -> Unit,
+    private val onLiteralSearch: (String) -> Unit,
     private val onClose: () -> Unit,
     private val onJump: (TraceHit) -> Unit,
     private val pageOfHit: (Int, Int) -> Int,
@@ -652,8 +653,6 @@ class PanelView(
 
     fun relationSelected(): List<String> = relSelected.toList()
 
-    fun relationText(): String = relResult.text?.toString().orEmpty()
-
     private fun renderRelationList() {
         relSecList.removeAllViews()
         relSecTitle.text = "次人物（" + relSelected.size + "）"
@@ -685,10 +684,6 @@ class PanelView(
                 bottomMargin = dp(5)
             })
         }
-    }
-
-    fun setRelationCandidates(items: List<String>) {
-        addRelationSecondary(items)
     }
 
     fun setRelationResult(text: String) {
@@ -815,7 +810,7 @@ class PanelView(
                     textSize = 12f
                     setTextColor(Theme.accent)
                     setPadding(dp(4), dp(6), 0, dp(4))
-                    setOnClickListener { onSubmit(state.query) }
+                    setOnClickListener { onLiteralSearch(state.query) }
                 }
                 list.addView(literal)
             }
