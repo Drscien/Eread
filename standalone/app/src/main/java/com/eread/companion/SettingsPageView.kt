@@ -32,6 +32,15 @@ class SettingsPageView(
     private val perPage = EditText(activity)
     private var refreshWindow: (() -> Unit)? = null
 
+    private lateinit var overlayValue: TextView
+    private lateinit var captureValue: TextView
+    private lateinit var ocrPermValue: TextView
+    private lateinit var ocrAiValue: TextView
+    private lateinit var projAuthValue: TextView
+    private lateinit var projAiValue: TextView
+    private lateinit var ocrGroup: LinearLayout
+    private lateinit var projGroup: LinearLayout
+
     // 输入时防抖保存：避免每敲一个字符就重新加密/写入一次 API Key
     private val saveHandler = Handler(Looper.getMainLooper())
     private val saveRunnable = Runnable { save() }
@@ -135,97 +144,103 @@ class SettingsPageView(
         page.addView(sectionTitle("悬浮窗"))
         val winCard = card()
 
-        fun rebuildWindowRows() {
-            winCard.removeAllViews()
-            winCard.addView(arrowRow(
-                "悬浮窗权限",
-                if (Settings.canDrawOverlays(activity)) "已授权" else "未授权",
-            ) {
-                activity.startActivity(
-                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + activity.packageName))
-                )
-            })
-            winCard.addView(divider())
-            winCard.addView(arrowRow(
-                "截屏方式",
-                if (store.captureMode == "projection") "屏幕录制" else "OCR识别",
-            ) {
-                val next = if (store.captureMode == "projection") "ocr" else "projection"
-                store.captureMode = next
-                if (next == "ocr") {
-                    activity.stopProjection()
-                    winCard.postDelayed({ rebuildWindowRows() }, 300)
-                }
-                rebuildWindowRows()
-            })
-            if (store.captureMode != "projection") {
-                winCard.addView(arrowRow(
-                    "OCR识别权限",
-                    if (OcrService.isEnabled(activity)) "开启" else "未开启",
-                    prefix = "-- ",
-                ) {
-                    activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                })
-                winCard.addView(arrowRow(
-                    "AI辅助OCR识别",
-                    if (store.ocrAiFix) "开启" else "未开启",
-                    prefix = "-- ",
-                ) {
-                    if (store.ocrAiFix) {
-                        store.ocrAiFix = false
-                        rebuildWindowRows()
-                    } else if (store.aiNoticeShown) {
-                        store.ocrAiFix = true
-                        rebuildWindowRows()
-                    } else {
-                        AlertDialog.Builder(activity)
-                            .setTitle("AI 辅助说明")
-                            .setMessage("开启后，截屏识别出的文字会发送给模型做纠错，可能包含当前页正文。")
-                            .setPositiveButton("开启") { _, _ ->
-                                store.aiNoticeShown = true
-                                store.ocrAiFix = true
-                                rebuildWindowRows()
-                            }
-                            .setNegativeButton("取消") { _, _ -> rebuildWindowRows() }
-                            .show()
-                    }
-                })
+        fun valueRow(title: String, prefix: String? = null, onClick: () -> Unit): Pair<LinearLayout, TextView> {
+            val value = TextView(activity).apply {
+                textSize = 12f
+                setTextColor(Theme.faint)
+            }
+            return rowWithValue(title, value, true, false, onClick, prefix) to value
+        }
+
+        val (overlayRow, overlayValueView) = valueRow("悬浮窗权限") {
+            activity.startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + activity.packageName))
+            )
+        }
+        overlayValue = overlayValueView
+        winCard.addView(overlayRow)
+        winCard.addView(divider())
+
+        val (captureRow, captureValueView) = valueRow("截屏方式") {
+            val next = if (store.captureMode == "projection") "ocr" else "projection"
+            store.captureMode = next
+            if (next == "ocr") activity.stopProjection()
+            updateWindowRows()
+        }
+        captureValue = captureValueView
+        winCard.addView(captureRow)
+        winCard.addView(divider())
+
+        // OCR 模式
+        ocrGroup = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val (ocrPermRow, ocrPermValueView) = valueRow("OCR识别权限", "-- ") {
+            activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        ocrPermValue = ocrPermValueView
+        ocrGroup.addView(ocrPermRow)
+        ocrGroup.addView(TextView(activity).apply {
+            text = "部分系统会在退出应用后关闭无障碍权限；失效时可重新开启，或改用屏幕录制。"
+            textSize = 10.5f
+            setTextColor(Theme.faint)
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+        })
+        val (ocrAiRow, ocrAiValueView) = valueRow("AI 文字纠错（OCR）", "-- ") {
+            if (store.ocrAiFix) {
+                store.ocrAiFix = false
+                updateWindowRows()
+            } else if (store.aiNoticeShown) {
+                store.ocrAiFix = true
+                updateWindowRows()
             } else {
-                winCard.addView(arrowRow(
-                    "录屏截屏授权",
-                    if (ProjectionService.ready()) "已开启" else "未开启",
-                    prefix = "-- ",
-                ) {
-                    activity.authorizeProjection()
-                })
-                winCard.addView(arrowRow(
-                    "AI辅助录屏识别",
-                    if (store.projectionAiFix) "开启" else "未开启",
-                    prefix = "-- ",
-                ) {
-                    if (store.projectionAiFix) {
-                        store.projectionAiFix = false
-                        rebuildWindowRows()
-                    } else if (store.aiNoticeShown) {
-                        store.projectionAiFix = true
-                        rebuildWindowRows()
-                    } else {
-                        AlertDialog.Builder(activity)
-                            .setTitle("AI 辅助说明")
-                            .setMessage("开启后，截屏识别出的文字会发送给模型做纠错，可能包含当前页正文。")
-                            .setPositiveButton("开启") { _, _ ->
-                                store.aiNoticeShown = true
-                                store.projectionAiFix = true
-                                rebuildWindowRows()
-                            }
-                            .setNegativeButton("取消") { _, _ -> rebuildWindowRows() }
-                            .show()
+                AlertDialog.Builder(activity)
+                    .setTitle("AI 辅助说明")
+                    .setMessage("开启后，截屏识别出的文字会发送给模型做纠错，可能包含当前页正文。")
+                    .setPositiveButton("开启") { _, _ ->
+                        store.aiNoticeShown = true
+                        store.ocrAiFix = true
+                        updateWindowRows()
                     }
-                })
+                    .setNegativeButton("取消", null)
+                    .show()
             }
         }
-        rebuildWindowRows()
-        refreshWindow = { rebuildWindowRows() }
+        ocrAiValue = ocrAiValueView
+        ocrGroup.addView(ocrAiRow)
+        winCard.addView(ocrGroup)
+
+        // 录屏模式
+        projGroup = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val (projAuthRow, projAuthValueView) = valueRow("录屏截屏授权", "-- ") {
+            activity.authorizeProjection()
+        }
+        projAuthValue = projAuthValueView
+        projGroup.addView(projAuthRow)
+        val (projAiRow, projAiValueView) = valueRow("AI 文字纠错（录屏）", "-- ") {
+            if (store.projectionAiFix) {
+                store.projectionAiFix = false
+                updateWindowRows()
+            } else if (store.aiNoticeShown) {
+                store.projectionAiFix = true
+                updateWindowRows()
+            } else {
+                AlertDialog.Builder(activity)
+                    .setTitle("AI 辅助说明")
+                    .setMessage("开启后，截屏识别出的文字会发送给模型做纠错，可能包含当前页正文。")
+                    .setPositiveButton("开启") { _, _ ->
+                        store.aiNoticeShown = true
+                        store.projectionAiFix = true
+                        updateWindowRows()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        }
+        projAiValue = projAiValueView
+        projGroup.addView(projAiRow)
+        winCard.addView(projGroup)
+
+        updateWindowRows()
+        refreshWindow = { updateWindowRows() }
         page.addView(winCard)
 
         page.addView(sectionTitle("关于"))
@@ -241,7 +256,7 @@ class SettingsPageView(
         page.addView(aboutCard)
 
         page.addView(TextView(activity).apply {
-            text = "Eread 1.0.1 · 不修改 legado，通过其 Web 服务或本地文件取书"
+            text = "Eread 1.0.2 · 不修改 legado，通过其 Web 服务或本地文件取书"
             textSize = 10.5f
             setTextColor(Theme.faint)
             setPadding(dp(2), dp(18), 0, 0)
@@ -329,6 +344,20 @@ class SettingsPageView(
         return String.format("¥%.3f", cost)
     }
 
+    /** 只更新文字/显隐，不重建悬浮窗这一块的行，避免焦点变化时整块 View 抖动。 */
+    private fun updateWindowRows() {
+        if (!::overlayValue.isInitialized) return
+        overlayValue.text = if (Settings.canDrawOverlays(activity)) "已授权" else "未授权"
+        captureValue.text = if (store.captureMode == "projection") "屏幕录制" else "OCR识别"
+        ocrPermValue.text = if (OcrService.isEnabled(activity)) "开启" else "未开启"
+        ocrAiValue.text = if (store.ocrAiFix) "开启" else "未开启"
+        projAuthValue.text = if (ProjectionService.ready()) "已开启" else "未开启"
+        projAiValue.text = if (store.projectionAiFix) "开启" else "未开启"
+        val projection = store.captureMode == "projection"
+        ocrGroup.visibility = if (projection) View.GONE else View.VISIBLE
+        projGroup.visibility = if (projection) View.VISIBLE else View.GONE
+    }
+
     private fun sectionTitle(t: String): TextView = TextView(activity).apply {
         text = t
         textSize = 11f
@@ -373,6 +402,22 @@ class SettingsPageView(
         danger: Boolean,
         onClick: () -> Unit,
         prefix: String? = null,
+    ): LinearLayout {
+        val valueView = TextView(activity).apply {
+            text = value
+            textSize = 12f
+            setTextColor(Theme.faint)
+        }
+        return rowWithValue(title, valueView, showChevron, danger, onClick, prefix)
+    }
+
+    private fun rowWithValue(
+        title: String,
+        valueView: TextView,
+        showChevron: Boolean,
+        danger: Boolean,
+        onClick: () -> Unit,
+        prefix: String? = null,
     ): LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -396,11 +441,7 @@ class SettingsPageView(
             setTextColor(if (danger) 0xFFE57373.toInt() else Theme.text)
         })
         addView(titleRow, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addView(TextView(activity).apply {
-            text = value
-            textSize = 12f
-            setTextColor(Theme.faint)
-        })
+        addView(valueView)
         if (showChevron) {
             addView(TextView(activity).apply {
                 text = "›"

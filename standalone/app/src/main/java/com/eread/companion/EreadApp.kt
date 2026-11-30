@@ -17,6 +17,8 @@ class EreadApp : Application() {
             runCatching { File(filesDir, "last_ocr.txt").delete() }
         }
         runCatching { BookState.migrate(this) }
+        // 截屏人名只在当前会话有效；新进程启动时清掉上次遗留的候选
+        runCatching { Store(this).clearAllOcrNames() }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {

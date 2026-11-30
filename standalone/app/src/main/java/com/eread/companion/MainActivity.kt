@@ -100,11 +100,53 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(overlayReceiver) }
+        if (isFinishing) {
+            // 退出应用：清掉截屏人名候选，并通知仍在运行的悬浮窗一起清空
+            runCatching {
+                val book = store.lastBook.ifBlank { store.manualBook }
+                if (book.isNotBlank()) store.clearOcrNames(book)
+            }
+            runCatching {
+                sendBroadcast(Intent(OverlayService.ACTION_CLEAR_NAMES).setPackage(packageName))
+            }
+        }
         super.onDestroy()
+    }
+
+    private var ocrPermissionChecked = false
+
+    private fun checkOcrPermission() {
+        val s = store
+        if (s.captureMode != "ocr") return
+        val enabled = OcrService.isEnabled(this)
+        if (enabled) {
+            s.ocrPermissionSeen = true
+            return
+        }
+        if (!s.ocrPermissionSeen || ocrPermissionChecked) return
+        ocrPermissionChecked = true
+        AlertDialog.Builder(this)
+            .setTitle("OCR识别权限已关闭")
+            .setMessage(
+                "部分系统（如 MIUI）会在退出应用后自动关闭无障碍权限。\n\n" +
+                    "可以重新开启，或改用「屏幕录制」截屏，后者不会随退出失效。"
+            )
+            .setPositiveButton("去开启") { _, _ ->
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            }
+            .setNeutralButton("改用屏幕录制") { _, _ ->
+                s.captureMode = "projection"
+                android.widget.Toast.makeText(this, "已切换为屏幕录制，请在设置里授权", android.widget.Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("稍后", null)
+            .show()
     }
 
     override fun onResume() {
         super.onResume()
+        checkOcrPermission()
         if (store.theme != appliedTheme) {
             appliedTheme = store.theme
             recreate()

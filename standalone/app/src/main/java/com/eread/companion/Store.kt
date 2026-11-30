@@ -111,6 +111,21 @@ class Store(context: Context) {
         ocrNamesJson = root.toString()
     }
 
+    /** 清除某本书的截屏人名候选；关闭悬浮窗/退出应用时调用。 */
+    fun clearOcrNames(book: String) {
+        if (book.isBlank()) return
+        val root = runCatching { org.json.JSONObject(ocrNamesJson) }.getOrDefault(org.json.JSONObject())
+        if (root.has(book)) {
+            root.remove(book)
+            ocrNamesJson = root.toString()
+        }
+    }
+
+    /** 新进程启动时兜底清理所有书的历史截屏人名。 */
+    fun clearAllOcrNames() {
+        ocrNamesJson = "{}"
+    }
+
     /** 用户手动确认过的完整人名，按书保存；截屏抽名与检索时作为强提示。 */
     var confirmedNamesJson: String
         get() = cfg.getString("confirmed_names", "{}") ?: "{}"
@@ -180,6 +195,11 @@ class Store(context: Context) {
     var hitSample: Int
         get() = cfg.getInt("hit_sample", 48).coerceIn(10, 200)
         set(value) = cfg.edit().putInt("hit_sample", value.coerceIn(10, 200)).apply()
+
+    /** 是否曾经成功开启过 OCR 无障碍权限，用于退出后被系统回收时提醒。 */
+    var ocrPermissionSeen: Boolean
+        get() = cfg.getBoolean("ocr_permission_seen", false)
+        set(value) = cfg.edit().putBoolean("ocr_permission_seen", value).apply()
 
     /** 人名最短长度。 */
     var nameMinLength: Int

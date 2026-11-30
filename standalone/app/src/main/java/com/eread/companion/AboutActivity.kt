@@ -52,7 +52,7 @@ class AboutActivity : Activity() {
 
         val version = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: "1.0.1"
+        }.getOrNull() ?: "1.0.2"
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -158,7 +158,13 @@ class AboutActivity : Activity() {
 
     private fun showChangelog() = dialog(
         "更新日志",
-        "1.0.1\n" +
+        "1.0.2\n" +
+            "· OCR 权限失效时提示重新开启或改用屏幕录制\n" +
+            "· 关闭悬浮窗或退出应用时清除截屏识别出的人名候选\n" +
+            "· 打开面板不再预填历史搜索名字，只显示本次会话截屏识别的名字\n" +
+            "· 设置页悬浮窗区域不再反复重建行，拖动/返回更顺\n" +
+            "· 人名过滤「没有/不是/提到/未见」等说明词；AI 辅助更名为 AI 文字纠错\n\n" +
+            "1.0.1\n" +
             "· OCR 原文纠正：部分字体下「鲍德温」不再识别成「鮑傅溫」\n" +
             "· 悬浮窗前台服务与常驻通知，后台更稳定；长按菜单期间禁止拖动\n" +
             "· 数据页 / 书目列表视图回收，档案加载与保存移出主线程，翻档案更流畅\n" +

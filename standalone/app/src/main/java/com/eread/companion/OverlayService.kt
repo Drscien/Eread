@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import org.json.JSONObject
 import android.graphics.Bitmap
 import android.content.pm.ServiceInfo
@@ -59,7 +62,18 @@ class OverlayService : Service() {
 
     private fun cleanNameToken(raw: String): String? {
         var text = raw.trim().trim('·', '-', '—', '*', '。', '，', '、', ' ', '"', '\'', '「', '」', '：', ':')
-        text = text.replace(Regex("^(以及|与|和|及|同|跟)"), "")
+        // 模型偶尔会把否定/说明词一起输出，例如「没有鲍德温四世」「提到鲍德温」
+        val noise = Regex(
+            "^(没有提到|没有出现|没有提及|没有发现|没有找到|并没有|并未出现|并未|未发现|未提及|未提到|未出现|未见|" +
+                "找不到|查无|并不是|没有|不是|并非|关于|提到了|提到|提及|包括|例如|比如|只有|还有|其中|" +
+                "名为|名叫|叫做|就是|出现|一个|一位|一名|以及|与|和|及|同|跟)"
+        )
+        while (true) {
+            val next = text.replace(noise, "")
+            if (next == text) break
+            text = next
+        }
+        text = text.trim().trim('·', '-', '—', '*', '。', '，', '、', ' ', '"', '\'', '「', '」', '：', ':')
         text = text.replace(
             Regex("^(法王|英王|德皇|教皇|苏丹|国王|王后|太后|伯爵|公爵|大主教|主教|摄政王|摄政|大团长|团长)"),
             "",
@@ -138,6 +152,18 @@ class OverlayService : Service() {
     private var lastName: String = ""
     private var lastUi: UiState? = null
 
+    /** 主界面退出时通知悬浮窗清掉当前页的截屏人名候选。 */
+    private val clearNamesReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            lastOcrNames = emptyList()
+            panel?.setRecentNames(emptyList())
+            runCatching {
+                val book = session.currentBookKey().ifBlank { store.lastBook }
+                if (book.isNotBlank()) store.clearOcrNames(book)
+            }
+        }
+    }
+
     private val d get() = resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
 
@@ -178,6 +204,12 @@ class OverlayService : Service() {
             onStop = { stopSelf() },
         )
         ballWindow.show()
+        val clearFilter = IntentFilter(ACTION_CLEAR_NAMES)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(clearNamesReceiver, clearFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(clearNamesReceiver, clearFilter)
+        }
     }
 
     private fun startAsForeground() {
@@ -260,7 +292,8 @@ class OverlayService : Service() {
         wm.addView(p, lp)
         panel = p
         p.setSource(store.source)
-        runCatching { p.setRecentNames(store.recentSearches(store.lastBook.ifBlank { store.manualBook })) }
+        // 只显示本次悬浮窗会话内截屏识别出的名字；不预填历史搜索，避免一打开就有旧名字
+        p.setRecentNames(lastOcrNames)
         runCatching {
             val lb = session.boundLocalBook()
             val rp = lb?.let { store.readestPos(it.name) }
@@ -387,8 +420,12 @@ class OverlayService : Service() {
         }
         if (store.captureMode != "projection") {
             ocrController.readyError()?.let { error ->
-                panel?.setSearchStatus(error)
-                android.widget.Toast.makeText(this, error, android.widget.Toast.LENGTH_LONG).show()
+                if (!OcrService.isEnabled(this)) {
+                    showOcrPermissionDialog()
+                } else {
+                    panel?.setSearchStatus(error)
+                    android.widget.Toast.makeText(this, error, android.widget.Toast.LENGTH_LONG).show()
+                }
                 return
             }
         }
@@ -467,6 +504,7 @@ class OverlayService : Service() {
             } else namesSource
             val prompt = "下面是小说的当前页正文。只提取这一页里出现的人物称呼，每行一个，最多 10 个。" +
                 "不要解释、不要编号、不要标点，不要输出不是人名的词。" +
+                "只输出人名本身；不要把「没有」「不是」「提到」「未见」「未发现」等说明词带进人名。" +
                 "外国人名中的「·」和末尾的「三世/四世」必须保留，不要拆分或删除。\n\n" + promptText
             val out = runCatching {
                 Llm(store, UsageStore(this@OverlayService)).complete(prompt, "快速识别", 300, applyStyle = false)
@@ -582,6 +620,31 @@ class OverlayService : Service() {
                 val local = session.boundLocalBook()
                 if (local != null) ensureProfiles(local, picked)
                 panel?.addRelationSecondary(picked)
+            }
+            .setNegativeButton("取消", null)
+            .create().apply {
+                window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                show()
+            }
+    }
+
+    private fun showOcrPermissionDialog() {
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("OCR识别权限未开启")
+            .setMessage(
+                "部分系统（如 MIUI）会在退出应用后自动关闭无障碍权限，应用无法自行恢复。\n\n" +
+                    "可以重新开启，或改用「屏幕录制」，后者不会随退出失效。"
+            )
+            .setPositiveButton("去开启") { _, _ ->
+                runCatching {
+                    startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            .setNeutralButton("改用屏幕录制") { _, _ ->
+                store.captureMode = "projection"
+                panel?.setSearchStatus("已切换为屏幕录制，请在设置中授权录屏截屏")
+                android.widget.Toast.makeText(this, "已切换为屏幕录制", android.widget.Toast.LENGTH_LONG).show()
             }
             .setNegativeButton("取消", null)
             .create().apply {
@@ -881,18 +944,15 @@ class OverlayService : Service() {
             val to = (book.durChapterPos + cpp + cpp / 2).coerceAtMost(text.length)
             val pageText = text.substring(from, to)
             val prompt = "下面是小说的当前页正文。只提取这一页里出现的人物称呼，每行一个，最多 10 个。" +
-                "不要解释、不要编号、不要标点，不要输出不是人名的词。\n\n" + pageText
+                "不要解释、不要编号、不要标点，不要输出不是人名的词。" +
+                "只输出人名本身；不要把「没有」「不是」「提到」「未见」「未发现」等说明词带进人名。\n\n" + pageText
             val out = runCatching {
                 Llm(store, UsageStore(this@OverlayService)).complete(prompt, "快速识别", 300)
             }.getOrElse {
                 main.post { panel?.showIdentifyError("识别失败：" + (it.message ?: "未知")) }
                 return@launch
             }
-            val names = out.lines()
-                .map { it.trim().trim('·', '-', '—', '*', '、', '。', '，', ' ', '\t') }
-                .filter { it.length in 2..8 && it.none { c -> c.isDigit() } }
-                .distinct()
-                .take(10)
+            val names = parseOcrNames(out)
             main.post { panel?.showNames(names) }
         }
     }
@@ -998,6 +1058,13 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        // 关闭悬浮窗时清掉本次截屏识别出的人名候选
+        runCatching { unregisterReceiver(clearNamesReceiver) }
+        lastOcrNames = emptyList()
+        runCatching {
+            val book = session.currentBookKey().ifBlank { store.lastBook }
+            if (book.isNotBlank()) store.clearOcrNames(book)
+        }
         runCatching { stopForeground(Service.STOP_FOREGROUND_REMOVE) }
         sendBroadcast(Intent(ACTION_STATE).setPackage(packageName))
         job?.cancel()
@@ -1013,6 +1080,7 @@ class OverlayService : Service() {
 
     companion object {
         const val ACTION_STATE = "com.eread.companion.OVERLAY_STATE"
+        const val ACTION_CLEAR_NAMES = "com.eread.companion.OVERLAY_CLEAR_NAMES"
         private const val ACTION_STOP = "com.eread.companion.OVERLAY_STOP"
 
         private val CANDIDATES = listOf(
